@@ -1,11 +1,11 @@
-# Builds the Mac installer.
-#   - Push a tag like v0.1.0  -> builds and publishes a GitHub Release with the .pkg
-#   - Or run it by hand from the Actions tab
+# Builds the Mac installer (.pkg) on every push to main or the dev branch.
+# If no release exists yet for the version in CMakeLists.txt (project(... VERSION x.y.z)),
+# it publishes one, so bumping that number = shipping a new release.
 name: Build Mac installer
 
 on:
   push:
-    tags: ['v*']
+    branches: [main, 'claude/great-bardeen-iq2pav']
   workflow_dispatch:
 
 permissions:
@@ -30,8 +30,7 @@ jobs:
 
       - name: Make installer
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          [ "$GITHUB_REF_TYPE" = "tag" ] || VERSION="0.0.0-dev"
+          VERSION="$(sed -nE 's/^project\(Veltha VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
           bash packaging/make-pkg.sh "$VERSION"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
@@ -40,11 +39,15 @@ jobs:
           name: Veltha-${{ env.VERSION }}-mac
           path: dist/*
 
-      - name: Publish release
-        if: github.ref_type == 'tag'
+      - name: Publish release (only if this version isn't released yet)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "Veltha $VERSION" \
-            --notes-file packaging/RELEASE_NOTES.md
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION already released - bump the version in CMakeLists.txt to ship a new one."
+          else
+            gh release create "v$VERSION" dist/* \
+              --target "$GITHUB_SHA" \
+              --title "Veltha $VERSION" \
+              --notes-file packaging/RELEASE_NOTES.md
+          fi

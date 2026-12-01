@@ -141,8 +141,5 @@ Veltha ships none of Apple's sounds. It finds the ones already on each person's 
 
 ## Making a new release
 
-Push a tag and GitHub builds the installer and publishes it:
-
-```bash
-git tag v0.1.1 && git push origin v0.1.1
-```
+Change the version in `CMakeLists.txt` (`project(Veltha VERSION 0.1.1 ...)`) and push.
+GitHub builds the installer and publishes it as a new release.
