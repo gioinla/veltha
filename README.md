@@ -7,6 +7,19 @@ iPhone-style alert tones and ringtones, the VoiceOver blips, and (with Deep scan
 everything tucked inside apps and frameworks. It works out the pitch of each one,
 and lets you browse, play, and drop them into any DAW.
 
+**Free and open source (AGPL-3.0). Mac only.**
+
+## Install it (the easy way)
+
+1. Go to **[Releases](../../releases/latest)** and download **Veltha-…-mac.pkg**.
+2. Double-click it and follow the steps.
+3. If the Mac says it "can't be opened" or comes from an "unidentified developer": open
+   **System Settings → Privacy & Security**, scroll down, click **Open Anyway**, and run it again.
+4. Restart your music app and look for **Veltha**. In Logic it's under AU Instruments → Veltha.
+
+That installs the **Veltha** and **Veltha FX** plugins (AU + VST3) and the two standalone apps
+in Applications.
+
 ---
 
 ## 1. Where the Mac sounds live
@@ -117,3 +130,19 @@ Already have JUCE? Add `-DJUCE_PATH=/path/to/JUCE` to the first command.
 
 Favourites, extra folders and the pitch cache live in
 `~/Library/Application Support/Veltha/Veltha.settings`.
+
+## License
+
+Veltha is free software under the [GNU AGPL v3](LICENSE): use it, share it, change it.
+If you share a changed version, share its source too. It is built with
+[JUCE](https://juce.com), used under JUCE's AGPLv3 open-source license.
+
+Veltha ships none of Apple's sounds. It finds the ones already on each person's own Mac.
+
+## Making a new release
+
+Push a tag and GitHub builds the installer and publishes it:
+
+```bash
+git tag v0.1.1 && git push origin v0.1.1
+```

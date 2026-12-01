@@ -1,0 +1,50 @@
+# Builds the Mac installer.
+#   - Push a tag like v0.1.0  -> builds and publishes a GitHub Release with the .pkg
+#   - Or run it by hand from the Actions tab
+name: Build Mac installer
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (universal: Apple Silicon + Intel)
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release -j 4
+
+      - name: Check binaries
+        run: |
+          lipo -info build/Veltha_artefacts/Release/AU/Veltha.component/Contents/MacOS/Veltha
+          lipo -info "build/VelthaFX_artefacts/Release/AU/Veltha FX.component/Contents/MacOS/Veltha FX"
+
+      - name: Make installer
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          [ "$GITHUB_REF_TYPE" = "tag" ] || VERSION="0.0.0-dev"
+          bash packaging/make-pkg.sh "$VERSION"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Veltha-${{ env.VERSION }}-mac
+          path: dist/*
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "Veltha $VERSION" \
+            --notes-file packaging/RELEASE_NOTES.md
