@@ -46,7 +46,8 @@ public:
 
 private:
     void run() override;
-    void collect (std::vector<SoundEntry>&);
+    void collect (std::vector<SoundEntry>&, bool deep);
+    void analyseFrom (std::vector<SoundEntry>&, size_t first, juce::AudioFormatManager&);
     void addFolder (std::vector<SoundEntry>&, const juce::File& dir, const juce::String& category,
                     bool recursive, bool categoryFromSubfolder, juce::int64 maxBytes);
     void analyse (SoundEntry&, juce::AudioFormatManager&);

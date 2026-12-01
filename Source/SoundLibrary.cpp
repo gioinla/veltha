@@ -201,55 +201,73 @@ juce::String SoundLibrary::deepCategoryFor (const juce::File& f)
     return "Deep / " + f.getParentDirectory().getFileName();
 }
 
-void SoundLibrary::collect (std::vector<SoundEntry>& out)
+void SoundLibrary::collect (std::vector<SoundEntry>& out, bool deep)
 {
-    for (auto& loc : getBuiltInLocations())
+    if (! deep)
     {
-        setStatus ("Scanning " + loc.category + "...");
-        addFolder (out, loc.folder, loc.category, loc.recursive, false, maxCuratedBytes);
-    }
-
-    for (auto& path : getUserFolders())
-    {
-        juce::File dir (path);
-        setStatus ("Scanning " + dir.getFileName() + "...");
-        addFolder (out, dir, "Folder / " + dir.getFileName(), true, false, maxCuratedBytes);
-    }
-
-    if (isDeepScan())
-    {
-        // Every short audio file Apple ships inside the OS and its apps.
-        for (auto root : { "/System/Library", "/System/Applications", "/Applications" })
+        for (auto& loc : getBuiltInLocations())
         {
-            setStatus (juce::String ("Deep scanning ") + root + " (this can take a minute)...");
-            std::vector<SoundEntry> found;
-            addFolder (found, juce::File (root), {}, true, true, maxDeepBytes);
+            setStatus ("Scanning " + loc.category + "...");
+            addFolder (out, loc.folder, loc.category, loc.recursive, false, maxCuratedBytes);
+        }
 
-            for (auto& e : found)
-            {
-                const auto path = e.file.getFullPathName();
-                if (path.contains ("/Apple Loops/") || path.contains ("/Caches/"))
-                    continue;
-                out.push_back (std::move (e));
-            }
+        for (auto& path : getUserFolders())
+        {
+            juce::File dir (path);
+            setStatus ("Scanning " + dir.getFileName() + "...");
+            addFolder (out, dir, "Folder / " + dir.getFileName(), true, false, maxCuratedBytes);
+        }
+        return;
+    }
+
+    // Every short audio file Apple ships inside the OS and its apps.
+    for (auto root : { "/System/Library", "/System/Applications", "/Applications" })
+    {
+        if (threadShouldExit())
+            return;
+        setStatus (juce::String ("Deep scanning ") + root + "...");
+        std::vector<SoundEntry> found;
+        addFolder (found, juce::File (root), {}, true, true, maxDeepBytes);
+
+        for (auto& e : found)
+        {
+            const auto path = e.file.getFullPathName();
+            if (path.contains ("/Apple Loops/") || path.contains ("/Caches/"))
+                continue;
+            out.push_back (std::move (e));
         }
     }
+}
 
+namespace
+{
     // Drop exact duplicates (same path, or the same file copied in two places).
-    std::set<juce::String> seen;
-    std::vector<SoundEntry> unique;
-    unique.reserve (out.size());
-    for (auto& e : out)
+    void dedupe (std::vector<SoundEntry>& list, std::set<juce::String>& seen)
     {
-        const auto key1 = e.file.getFullPathName();
-        const auto key2 = e.file.getFileName().toLowerCase() + ":" + juce::String (e.fileSize);
-        if (seen.count (key1) || seen.count (key2))
-            continue;
-        seen.insert (key1);
-        seen.insert (key2);
-        unique.push_back (std::move (e));
+        std::vector<SoundEntry> unique;
+        unique.reserve (list.size());
+        for (auto& e : list)
+        {
+            const auto key1 = e.file.getFullPathName();
+            const auto key2 = e.file.getFileName().toLowerCase() + ":" + juce::String (e.fileSize);
+            if (seen.count (key1) || seen.count (key2))
+                continue;
+            seen.insert (key1);
+            seen.insert (key2);
+            unique.push_back (std::move (e));
+        }
+        list = std::move (unique);
     }
-    out = std::move (unique);
+
+    void sortEntries (std::vector<SoundEntry>& list)
+    {
+        std::sort (list.begin(), list.end(), [] (const SoundEntry& a, const SoundEntry& b)
+        {
+            if (a.category != b.category)
+                return a.category.compareNatural (b.category) < 0;
+            return a.name.compareNatural (b.name) < 0;
+        });
+    }
 }
 
 void SoundLibrary::analyse (SoundEntry& e, juce::AudioFormatManager& formats)
@@ -310,26 +328,30 @@ void SoundLibrary::saveCache()
     }
 }
 
+void SoundLibrary::analyseFrom (std::vector<SoundEntry>& all, size_t first, juce::AudioFormatManager& formats)
+{
+    for (size_t i = first; i < all.size(); ++i)
+    {
+        if (threadShouldExit())
+            return;
+
+        analyse (all[i], formats);
+
+        if (i % 16 == 15 || i + 1 == all.size())
+        {
+            {
+                const juce::ScopedLock sl (lock);
+                entries = all;
+                status = juce::String ((int) all.size()) + " sounds  ·  analysed "
+                         + juce::String ((int) i + 1) + "/" + juce::String ((int) all.size());
+            }
+            sendChangeMessage();
+        }
+    }
+}
+
 void SoundLibrary::run()
 {
-    std::vector<SoundEntry> found;
-    collect (found);
-    if (threadShouldExit())
-        return;
-
-    std::sort (found.begin(), found.end(), [] (const SoundEntry& a, const SoundEntry& b)
-    {
-        if (a.category != b.category)
-            return a.category.compareNatural (b.category) < 0;
-        return a.name.compareNatural (b.name) < 0;
-    });
-
-    {
-        const juce::ScopedLock sl (lock);
-        entries = found;
-    }
-    setStatus (juce::String ((int) found.size()) + " sounds found, analysing pitch...");
-
     {
         const juce::ScopedLock sl (lock);
         cacheIndex.clear();
@@ -339,26 +361,45 @@ void SoundLibrary::run()
 
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
+    std::set<juce::String> seen;
 
-    for (size_t i = 0; i < found.size(); ++i)
+    // 1. the main Mac sounds + your folders: shown straight away
+    std::vector<SoundEntry> all;
+    collect (all, false);
+    if (threadShouldExit())
+        return;
+    dedupe (all, seen);
+    sortEntries (all);
     {
+        const juce::ScopedLock sl (lock);
+        entries = all;
+    }
+    setStatus (juce::String ((int) all.size()) + " sounds, analysing pitch...");
+    analyseFrom (all, 0, formats);
+    saveCache();
+
+    // 2. deep scan: added to the list as it is found
+    if (isDeepScan() && ! threadShouldExit())
+    {
+        std::vector<SoundEntry> deep;
+        collect (deep, true);
         if (threadShouldExit())
-            break;
+            return;
+        dedupe (deep, seen);
+        sortEntries (deep);
 
-        analyse (found[i], formats);
-
-        if (i % 16 == 15 || i + 1 == found.size())
+        const size_t first = all.size();
+        for (auto& e : deep)
+            all.push_back (std::move (e));
         {
-            {
-                const juce::ScopedLock sl (lock);
-                entries = found;
-                status = juce::String ((int) found.size()) + " sounds  ·  analysed "
-                         + juce::String ((int) i + 1) + "/" + juce::String ((int) found.size());
-            }
-            sendChangeMessage();
+            const juce::ScopedLock sl (lock);
+            entries = all;
         }
+        setStatus (juce::String ((int) all.size()) + " sounds, analysing pitch...");
+        analyseFrom (all, first, formats);
+        saveCache();
     }
 
-    saveCache();
-    setStatus (juce::String ((int) found.size()) + " sounds");
+    if (! threadShouldExit())
+        setStatus (juce::String ((int) all.size()) + " sounds");
 }

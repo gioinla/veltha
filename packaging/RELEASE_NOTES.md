@@ -1,5 +1,7 @@
 Every sound on your Mac, as an instrument. Free and open source.
 
+**New in 0.3.1:** the sound list shows up straight away even with Deep scan on.
+
 **New in 0.3:** play from your computer keyboard (Musical Typing, Z/X octaves, C/V velocity), a 61-key keyboard, evened-out levels, In/Out controls and a safety limiter so nothing distorts.
 
 **Since 0.2: Space 3D.** Put on headphones, flip on Space 3D, and the sounds fly around your head using Apple's own spatial audio renderer: Orbit, Scatter, Rise, with rooms up to a cathedral.
