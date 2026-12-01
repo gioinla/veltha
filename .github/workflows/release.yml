@@ -18,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build (universal: Apple Silicon + Intel)
+      - name: "Build (universal: Apple Silicon + Intel)"
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release -j 4
