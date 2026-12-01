@@ -106,7 +106,7 @@ struct Spatializer::Portable
                     const float x = s.line[(size_t) i0] + fr * (s.line[(size_t) i1] - s.line[(size_t) i0]);
 
                     lp = x + coef * (lp - x);
-                    outs[ear][i] += lp * gain * 0.7071f;
+                    outs[ear][i] += lp * gain;
 
                     delay += dDelay; gain += dGain; coef += dCoef;
                 }

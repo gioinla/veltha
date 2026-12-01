@@ -239,6 +239,41 @@ private:
     VelthaProcessor& proc;
 };
 
+
+//==============================================================================
+// Output level after the limiter. Turns orange when the limiter is catching peaks.
+class VelthaEditor::Meter : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    explicit Meter (VelthaProcessor& p) : proc (p) {}
+
+    void update()
+    {
+        level = juce::jmax (proc.getMeterPeak(), level * 0.85f);
+        if (proc.takeLimitingFlag())
+            holdFrames = 20;
+        else if (holdFrames > 0)
+            --holdFrames;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (colours::bg);
+        g.fillRoundedRectangle (r, 2.0f);
+        const float db = juce::Decibels::gainToDecibels (level, -60.0f);
+        const float frac = juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f);
+        g.setColour (holdFrames > 0 ? colours::accent2 : colours::accent);
+        g.fillRoundedRectangle (r.withTrimmedTop (r.getHeight() * (1.0f - frac)), 2.0f);
+    }
+
+private:
+    VelthaProcessor& proc;
+    float level = 0.0f;
+    int holdFrames = 0;
+};
+
 //==============================================================================
 namespace
 {
@@ -284,8 +319,10 @@ VelthaEditor::VelthaEditor (VelthaProcessor& p)
     styleLabel (info, 13.0f, colours::text);
     styleLabel (rootLabel, 13.0f, colours::accent, juce::Justification::centred);
     styleLabel (footer, 12.0f, colours::dim);
-    footer.setText (host.printHowTo.isEmpty() ? host.tips[0] : host.tips[0] + "   ·   " + host.printHowTo,
+    footer.setText (hostBadge.getText() + "   ·   "
+                        + (host.printHowTo.isEmpty() ? host.tips[0] : host.tips[0] + "   ·   " + host.printHowTo),
                     juce::dontSendNotification);
+    hostBadge.setVisible (false);
     footer.setTooltip (host.tips.joinIntoString ("\n"));
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &hostBadge, &status, &info, &rootLabel, &footer,
@@ -439,9 +476,45 @@ VelthaEditor::VelthaEditor (VelthaProcessor& p)
     speedA  = std::make_unique<SA> (proc.apvts, "speed", speedS);
     ambA    = std::make_unique<SA> (proc.apvts, "ambience", ambS);
 
-    keyboard.setAvailableRange (24, 108);
+    // input / output
+    for (auto* s : { &inputS, &outputS })
+    {
+        s->setSliderStyle (juce::Slider::LinearBar);
+        s->setColour (juce::Slider::trackColourId, colours::accent.withAlpha (0.35f));
+        s->setColour (juce::Slider::textBoxTextColourId, colours::text);
+        addAndMakeVisible (*s);
+    }
+    inputS.setTextValueSuffix (" dB in");
+    outputS.setTextValueSuffix (" dB out");
+    inputS.setTooltip ("Level of the track's own audio coming in");
+    outputS.setTooltip ("Overall output level. A safety limiter stops it ever clipping.");
+    inputS.setVisible (VelthaProcessor::isFxVariant());
+    inputA  = std::make_unique<SA> (proc.apvts, "input", inputS);
+    outputA = std::make_unique<SA> (proc.apvts, "output", outputS);
+    inputS.setTextValueSuffix (" dB in");
+    outputS.setTextValueSuffix (" dB out");
+    meter = std::make_unique<Meter> (proc);
+    meter->setTooltip ("Output level. Orange = the limiter is catching peaks; turn Out down a little.");
+    addAndMakeVisible (*meter);
+
+    // 61 keys (C2-C7 in Logic/Ableton names), like a standard controller
+    keyboard.setAvailableRange (36, 96);
     keyboard.setOctaveForMiddleC (host.middleCOctave);
-    keyboard.setLowestVisibleKey (24);
+    keyboard.setLowestVisibleKey (36);
+    keyboard.setScrollButtonsVisible (false);
+    keyboard.clearKeyMappings();               // Veltha does its own musical typing (below)
+    keyboard.setWantsKeyboardFocus (false);
+
+    // Musical typing: play from the computer keyboard, like Logic.
+    //   A W S E D F T G Y H U J K O L P ; '  = notes,  Z / X = octave,  C / V = velocity
+    addAndMakeVisible (typingToggle);
+    addAndMakeVisible (typingInfo);
+    typingToggle.setToggleState (true, juce::dontSendNotification);
+    typingToggle.setTooltip ("Play with your computer keyboard: A-' are the white keys, W E T Y U O P the black keys. "
+                             "Z/X = octave down/up, C/V = softer/harder. Press ` to switch on/off.");
+    typingToggle.onClick = [this] { releaseTypingNotes(); refreshTypingInfo(); grabKeyboardFocus(); };
+    styleLabel (typingInfo, 11.0f, colours::dim);
+    refreshTypingInfo();
 
     library.addChangeListener (this);
     proc.addChangeListener (this);
@@ -455,13 +528,14 @@ VelthaEditor::VelthaEditor (VelthaProcessor& p)
 
     setWantsKeyboardFocus (true);
     setResizable (true, true);
-    setResizeLimits (860, 820, 1800, 1400);
-    setSize (1000, 830);
+    setResizeLimits (900, 830, 1800, 1400);
+    setSize (1040, 840);
     startTimerHz (30);
 }
 
 VelthaEditor::~VelthaEditor()
 {
+    releaseTypingNotes();
     library.removeChangeListener (this);
     proc.removeChangeListener (this);
     categoryList.setModel (nullptr);
@@ -487,12 +561,24 @@ void VelthaEditor::resized()
     addFolderButton.setBounds (header.removeFromRight (78).reduced (2));
     rescanButton.setBounds (header.removeFromRight (70).reduced (2));
     deepToggle.setBounds (header.removeFromRight (100).reduced (2));
-    status.setBounds (header.removeFromRight (220));
-    hostBadge.setBounds (header);
+    header.removeFromRight (8);
+    meter->setBounds (header.removeFromRight (8).reduced (0, 2));
+    header.removeFromRight (4);
+    outputS.setBounds (header.removeFromRight (104).reduced (0, 3));
+    if (inputS.isVisible())
+    {
+        header.removeFromRight (4);
+        inputS.setBounds (header.removeFromRight (96).reduced (0, 3));
+    }
+    status.setBounds (header.reduced (8, 0));
 
     footer.setBounds (r.removeFromBottom (22).reduced (12, 2));
-    keyboard.setBounds (r.removeFromBottom (70).reduced (12, 4));
-    keyboard.setKeyWidth ((float) keyboard.getWidth() / 50.0f);   // 50 white keys from C1 to C8
+    auto keysArea = r.removeFromBottom (78).reduced (12, 4);
+    auto typingArea = keysArea.removeFromLeft (128);
+    typingToggle.setBounds (typingArea.removeFromTop (26));
+    typingInfo.setBounds (typingArea);
+    keyboard.setBounds (keysArea);
+    keyboard.setKeyWidth ((float) keyboard.getWidth() / 36.0f);   // 36 white keys = 61-key keyboard
 
     r.reduce (12, 8);
 
@@ -595,6 +681,9 @@ void VelthaEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 void VelthaEditor::timerCallback()
 {
     radar->repaint();
+    meter->update();
+    if (! hasKeyboardFocus (true) || ! isShowing())
+        releaseTypingNotes();
     if (++statusTick % 8 != 0)
         return;
 
@@ -816,17 +905,88 @@ bool VelthaEditor::shouldDropFilesWhenDraggedExternally (const juce::DragAndDrop
     return true;
 }
 
+namespace { const char* typingKeys = "awsedftgyhujkolp;'"; }
+
+void VelthaEditor::refreshTypingInfo()
+{
+    const auto& host = proc.getHostProfile();
+    const bool on = typingToggle.getToggleState();
+    typingInfo.setText (on ? host.noteName ((float) typingBase) + " - " + host.noteName ((float) typingBase + 17)
+                               + "   vel " + juce::String (typingVelocity) + "\nZ X octave  C V velocity"
+                           : juce::String ("R random  F fav  P place"),
+                        juce::dontSendNotification);
+    keyboard.setTypingRange (typingBase, typingBase + 17, on);
+
+    // keep the played range in view
+    if (typingBase < keyboard.getLowestVisibleKey() || typingBase + 17 > 96)
+        keyboard.setLowestVisibleKey (juce::jlimit (36, 60, typingBase - (typingBase % 12)));
+}
+
+void VelthaEditor::releaseTypingNotes()
+{
+    for (size_t i = 0; i < typingHeld.size(); ++i)
+        if (typingHeld[i])
+        {
+            proc.keyboardState.noteOff (1, typingBase + (int) i, 0.0f);
+            typingHeld[i] = false;
+        }
+}
+
+bool VelthaEditor::keyStateChanged (bool)
+{
+    if (! typingToggle.getToggleState() || search.hasKeyboardFocus (true))
+        return false;
+
+    bool used = false;
+    for (size_t i = 0; i < typingHeld.size(); ++i)
+    {
+        const bool down = juce::KeyPress ((int) typingKeys[i], 0, 0).isCurrentlyDown()
+                          && ! juce::ModifierKeys::getCurrentModifiers().isCommandDown();
+        if (down != typingHeld[i])
+        {
+            const int note = typingBase + (int) i;
+            if (down) proc.keyboardState.noteOn (1, note, (float) typingVelocity / 127.0f);
+            else      proc.keyboardState.noteOff (1, note, 0.0f);
+            typingHeld[i] = down;
+            used = true;
+        }
+        used = used || down;
+    }
+    return used;
+}
+
 bool VelthaEditor::keyPressed (const juce::KeyPress& k)
 {
     if (search.hasKeyboardFocus (true))
         return false;
 
+    const auto ch = juce::CharacterFunctions::toLowerCase (k.getTextCharacter());
+
+    if (ch == '`')                                   { typingToggle.triggerClick(); return true; }
     if (k == juce::KeyPress::spaceKey)               { proc.preview(); return true; }
-    if (k.getTextCharacter() == 'r')                 { randomSound(); return true; }
-    if (k.getTextCharacter() == 'f')                 { favButton.triggerClick(); return true; }
     if (k == juce::KeyPress::rightKey)               { step (1); return true; }
     if (k == juce::KeyPress::leftKey)                { step (-1); return true; }
-    if (k.getTextCharacter() == 'p')                 { placeHere(); return true; }
-    if (k.getTextCharacter() == '/')                 { search.grabKeyboardFocus(); return true; }
+    if (ch == '/')                                   { search.grabKeyboardFocus(); return true; }
+
+    if (typingToggle.getToggleState() && ! k.getModifiers().isCommandDown())
+    {
+        auto shift = [this] (int semis)
+        {
+            releaseTypingNotes();
+            typingBase = juce::jlimit (24, 96, typingBase + semis);
+            refreshTypingInfo();
+        };
+        if (ch == 'z') { shift (-12); return true; }
+        if (ch == 'x') { shift (12);  return true; }
+        if (ch == 'c') { typingVelocity = juce::jmax (1, typingVelocity - 20);   refreshTypingInfo(); return true; }
+        if (ch == 'v') { typingVelocity = juce::jmin (127, typingVelocity + 20); refreshTypingInfo(); return true; }
+        if (ch != 0 && juce::String (typingKeys).containsChar (ch))
+            return true;   // a note key: handled in keyStateChanged
+        return false;
+    }
+
+    if (ch == 'r')                                   { randomSound(); return true; }
+    if (ch == 'f')                                   { favButton.triggerClick(); return true; }
+    if (ch == 'p')                                   { placeHere(); return true; }
     return false;
 }

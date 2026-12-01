@@ -141,17 +141,33 @@ plugins in your DAW (Logic does it on launch) and look under **Veltha**.
 
 Already have JUCE? Add `-DJUCE_PATH=/path/to/JUCE` to the first command.
 
-### Keys
+### Play it from your computer keyboard (Musical Typing)
+
+**Musical Typing** is on by default, like in Logic. The keys it covers are shaded on the
+61-key on-screen keyboard.
 
 | Key | Does |
 |---|---|
+| A S D F G H J K L ; ' | white keys |
+| W E T Y U O P | black keys |
+| Z / X | octave down / up |
+| C / V | softer / harder (velocity) |
+| ` | Musical Typing on/off |
 | ↑ / ↓ | previous / next sound (auto-plays) |
 | ← / → | step through sounds |
-| Space / Return | play |
-| R | random sound |
-| F | favourite |
-| P | place at playhead |
+| Space | play the sound at its own pitch |
 | / | search |
+| R / F / P | random / favourite / place at playhead (when Musical Typing is off) |
+
+In a DAW, click Veltha's window first so it gets the keys. If Logic's own Musical Typing
+window is open, close it so the two don't fight over the keys.
+
+### Levels
+
+Every sound is evened out to a safe level when it loads, and a safety limiter (-1 dBFS)
+on the output means Veltha can't clip. **Out** sets the overall level; the meter next to it
+turns orange while the limiter is catching peaks. Veltha FX also has **In** for the
+track's own audio.
 
 Favourites, extra folders and the pitch cache live in
 `~/Library/Application Support/Veltha/Veltha.settings`.

@@ -1,6 +1,30 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "PluginProcessor.h"
+#include <array>
+
+// On-screen keyboard that shades the keys your computer keyboard is playing.
+class TypingKeyboard : public juce::MidiKeyboardComponent
+{
+public:
+    using juce::MidiKeyboardComponent::MidiKeyboardComponent;
+    void setTypingRange (int lowNote, int highNote, bool active) { lo = lowNote; hi = highNote; on = active; repaint(); }
+
+    void drawWhiteNote (int note, juce::Graphics& g, juce::Rectangle<float> area, bool isDown, bool isOver,
+                        juce::Colour lineColour, juce::Colour textColour) override
+    {
+        juce::MidiKeyboardComponent::drawWhiteNote (note, g, area, isDown, isOver, lineColour, textColour);
+        if (on && note >= lo && note <= hi && ! isDown)
+        {
+            g.setColour (juce::Colour (0xff5ad1b3).withAlpha (0.22f));
+            g.fillRect (area.withTrimmedTop (area.getHeight() * 0.62f));
+        }
+    }
+
+private:
+    int lo = 60, hi = 77;
+    bool on = true;
+};
 
 class VelthaEditor : public juce::AudioProcessorEditor,
                      public juce::DragAndDropContainer,
@@ -24,6 +48,7 @@ private:
     struct SoundModel;
     class Waveform;
     class Radar;
+    class Meter;
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
@@ -95,7 +120,19 @@ private:
     std::unique_ptr<CA> motionA, roomA;
     std::unique_ptr<SA> azA, elA, distA, widthA, speedA, ambA;
 
-    juce::MidiKeyboardComponent keyboard;
+    juce::Slider inputS, outputS;
+    std::unique_ptr<SA> inputA, outputA;
+    std::unique_ptr<Meter> meter;
+
+    TypingKeyboard keyboard;
+    juce::ToggleButton typingToggle { "Musical Typing" };
+    juce::Label typingInfo;
+    int typingBase = 60, typingVelocity = 100;
+    std::array<bool, 18> typingHeld {};
+    void releaseTypingNotes();
+    void refreshTypingInfo();
+    bool keyStateChanged (bool isKeyDown) override;
+    juce::TooltipWindow tooltips { this, 500 };
     std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VelthaEditor)

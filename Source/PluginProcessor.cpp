@@ -173,6 +173,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout VelthaProcessor::createLayou
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "reverse", 1 }, "Reverse", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "keytrack", 1 }, "Key-track", true));
 
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "input", 1 }, "Input",
+                                                  NormalisableRange<float> (-36.0f, 12.0f, 0.1f), 0.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("dB")));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "output", 1 }, "Output",
+                                                  NormalisableRange<float> (-36.0f, 6.0f, 0.1f), 0.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("dB")));
+
     // Space: immersive / binaural placement
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "space", 1 }, "Space", false));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { "motion", 1 }, "Motion",
@@ -235,6 +242,8 @@ void VelthaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
 
     if (! isFxVariant())
         buffer.clear();   // the FX version keeps the track's own audio and adds to it
+    else
+        buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("input")->load()));
 
     juce::Optional<juce::AudioPlayHead::PositionInfo> position;
     if (auto* ph = getPlayHead())
@@ -279,6 +288,7 @@ void VelthaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         updateSpace (hit, position ? &*position : nullptr, n);
         const auto s = readSpaceSettings();
         spatialOut.setSize (2, n, false, false, true);
+        wet.applyGain (0.6f);   // L and R become two sources; keep their sum at the dry level
         spatializer.process (wet.getReadPointer (0), wet.getReadPointer (1),
                              spatialOut.getWritePointer (0), spatialOut.getWritePointer (1), n,
                              getSpacePosition(), s.width, s.ambience, s.room);
@@ -295,6 +305,40 @@ void VelthaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         buffer.addFrom (0, 0, *result, 0, 0, n, 0.5f);
         buffer.addFrom (0, 0, *result, 1, 0, n, 0.5f);
     }
+
+    applyOutputStage (buffer);
+}
+
+void VelthaProcessor::applyOutputStage (juce::AudioBuffer<float>& buffer)
+{
+    const int n = buffer.getNumSamples();
+    buffer.applyGain (juce::Decibels::decibelsToGain (apvts.getRawParameterValue ("output")->load()));
+
+    // Safety limiter: instant attack, ~150 ms release, ceiling -1 dBFS. It can never clip.
+    const float ceiling = juce::Decibels::decibelsToGain (-1.0f);
+    const float release = 1.0f - std::exp (-1.0f / (0.15f * (float) juce::jmax (1.0, getSampleRate())));
+    const int chans = buffer.getNumChannels();
+    float minGain = 1.0f, peakOut = 0.0f;
+
+    for (int i = 0; i < n; ++i)
+    {
+        float peak = 0.0f;
+        for (int c = 0; c < chans; ++c)
+            peak = juce::jmax (peak, std::abs (buffer.getSample (c, i)));
+
+        const float target = peak * limiterGain > ceiling ? ceiling / peak : 1.0f;
+        limiterGain = target < limiterGain ? target : limiterGain + (target - limiterGain) * release;
+
+        for (int c = 0; c < chans; ++c)
+            buffer.setSample (c, i, buffer.getSample (c, i) * limiterGain);
+
+        minGain = juce::jmin (minGain, limiterGain);
+        peakOut = juce::jmax (peakOut, peak * limiterGain);
+    }
+
+    meterPeak.store (juce::jmax (peakOut, meterPeak.load() * 0.8f));
+    if (minGain < 0.97f)
+        limiting.store (true);
 }
 
 //==============================================================================
@@ -540,6 +584,15 @@ std::shared_ptr<SampleData> VelthaProcessor::readSample (const juce::File& file)
     d->sampleRate = reader->sampleRate;
     d->file = file;
     d->name = file.getFileNameWithoutExtension();
+
+    // Even out levels: Mac sounds are often mastered right up to 0 dBFS, which clips as
+    // soon as two overlap. Bring every sound to a -9 dBFS peak (boost at most +12 dB).
+    float peak = 0.0f;
+    for (int c = 0; c < ch; ++c)
+        peak = juce::jmax (peak, d->buffer.getMagnitude (c, 0, n));
+    if (peak > 1.0e-5f)
+        d->buffer.applyGain (juce::jmin (4.0f, juce::Decibels::decibelsToGain (-9.0f) / peak));
+
     return d;
 }
 
@@ -705,6 +758,13 @@ juce::File VelthaProcessor::exportCurrent (bool tuneToGrid)
         }
         out = std::move (bin);
     }
+
+    // never write a clipped file
+    float filePeak = 0.0f;
+    for (int c = 0; c < out.getNumChannels(); ++c)
+        filePeak = juce::jmax (filePeak, out.getMagnitude (c, 0, out.getNumSamples()));
+    if (filePeak > 0.89f)
+        out.applyGain (0.89f / filePeak);
     const int writeChannels = out.getNumChannels();
     const int writeLen = out.getNumSamples();
 

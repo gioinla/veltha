@@ -99,6 +99,10 @@ public:
     bool isSpaceOn() const { return apvts.getRawParameterValue ("space")->load() > 0.5f; }
     bool isSpaceApple() const { return spaceUsesApple.load(); }
 
+    // output meter: peak level after the limiter, and whether the limiter has been working
+    float getMeterPeak() const { return meterPeak.load(); }
+    bool takeLimitingFlag() { return limiting.exchange (false); }
+
     static constexpr bool isFxVariant()
     {
        #if VELTHA_FX
@@ -132,6 +136,10 @@ private:
 
     std::shared_ptr<SampleData> readSample (const juce::File&);
     bool renderPlacements (juce::AudioBuffer<float>&, const juce::AudioPlayHead::PositionInfo*);
+    void applyOutputStage (juce::AudioBuffer<float>&);
+    float limiterGain = 1.0f;
+    std::atomic<float> meterPeak { 0.0f };
+    std::atomic<bool> limiting { false };
 
     struct SpaceSettings
     {
