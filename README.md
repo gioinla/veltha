@@ -74,6 +74,31 @@ One build makes two plugins (AU, VST3 and a standalone app):
   saves them with your project. Freeze or bounce the track and they become a real
   audio region on that track. Veltha shows the steps for your DAW.
 
+### Space 3D: immersive / binaural
+
+Turn on **Space 3D** and put on headphones. Veltha places the sound around your head using
+**Apple's own spatial audio renderer**, the engine behind Spatial Audio. It uses your
+personalised head profile if you've set one up on iPhone (macOS 14 and later).
+
+- **Fixed:** set the Angle, Height and Distance yourself.
+- **Orbit:** circles your head, locked to the song's tempo (Speed = bars per lap).
+- **Scatter:** every hit lands somewhere new around you.
+- **Rise:** after each hit, the sound spirals up and over your head.
+- **Width:** spreads the left and right of the sound apart. Mono sounds become two points.
+- **Ambience + Room:** Apple's built-in room, from small room up to cathedral.
+
+Most Mac sounds are **mono**, one single point of sound, which is exactly what 3D audio
+wants: a point that can be placed anywhere.
+
+The radar shows where the sound is. You're in the middle, facing up, and the dot gets
+bigger and brighter as it rises above you. Every control can be automated in your DAW.
+Drag-out and Export give you the **3D version** (with the reverb tail), marked "3D".
+
+**With Logic's Dolby Atmos / binaural mixing:** Veltha's 3D output is already binaural
+stereo. On a project in Atmos mode, put the Veltha track on a **stereo bed** (don't make it an
+object), otherwise it gets made 3D a second time. Or turn Space 3D off and use Logic's
+3D object panner instead.
+
 ### It adapts to the host
 
 | Host | Exports | Saved to | Middle C | Turn placed sounds into audio |

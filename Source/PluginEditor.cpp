@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <tuple>
 
 namespace colours
 {
@@ -176,6 +177,68 @@ private:
     std::vector<float> peaks;
 };
 
+
+//==============================================================================
+// Top-down view: you are in the middle facing up. The dot is the sound;
+// it grows and brightens as it rises above you.
+class VelthaEditor::Radar : public juce::Component
+{
+public:
+    explicit Radar (VelthaProcessor& p) : proc (p) {}
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (2.0f);
+        const float size = juce::jmin (r.getWidth(), r.getHeight());
+        r = r.withSizeKeepingCentre (size, size);
+        const auto c = r.getCentre();
+        const float rad = size * 0.5f;
+        const bool on = proc.isSpaceOn();
+
+        g.setColour (colours::bg);
+        g.fillEllipse (r);
+        g.setColour (colours::dim.withAlpha (0.35f));
+        for (float k : { 1.0f, 0.66f, 0.33f })
+            g.drawEllipse (r.withSizeKeepingCentre (size * k, size * k), 1.0f);
+        g.drawLine (c.x, r.getY(), c.x, r.getBottom(), 0.5f);
+        g.drawLine (r.getX(), c.y, r.getRight(), c.y, 0.5f);
+
+        // the listener (nose points forward)
+        g.setColour (colours::text.withAlpha (0.8f));
+        g.fillEllipse (c.x - 5.0f, c.y - 5.0f, 10.0f, 10.0f);
+        g.drawLine (c.x, c.y - 5.0f, c.x, c.y - 9.0f, 2.0f);
+
+        if (! on)
+        {
+            g.setColour (colours::dim);
+            g.setFont (juce::FontOptions (10.0f));
+            g.drawText ("off", r.removeFromBottom (14.0f), juce::Justification::centred);
+            return;
+        }
+
+        const auto p = proc.getSpacePosition();
+        const float az = juce::degreesToRadians (p.azimuth);
+        const float elFactor = std::cos (juce::degreesToRadians (p.elevation));
+        const float d = juce::jlimit (0.15f, 1.0f, std::sqrt (p.distance / 15.0f)) * elFactor;
+        const juce::Point<float> dot (c.x + std::sin (az) * d * (rad - 6.0f), c.y - std::cos (az) * d * (rad - 6.0f));
+
+        const float lift = juce::jlimit (0.0f, 1.0f, (p.elevation + 45.0f) / 135.0f);
+        const float dotSize = 6.0f + 8.0f * lift;
+        g.setColour (colours::accent.withAlpha (0.25f));
+        g.fillEllipse (juce::Rectangle<float> (dotSize * 2.2f, dotSize * 2.2f).withCentre (dot));
+        g.setColour (colours::accent.interpolatedWith (juce::Colours::white, lift * 0.6f));
+        g.fillEllipse (juce::Rectangle<float> (dotSize, dotSize).withCentre (dot));
+
+        g.setColour (colours::dim);
+        g.setFont (juce::FontOptions (10.0f));
+        g.drawText (proc.isSpaceApple() ? "Apple binaural" : "binaural", getLocalBounds().removeFromBottom (12),
+                    juce::Justification::centred);
+    }
+
+private:
+    VelthaProcessor& proc;
+};
+
 //==============================================================================
 namespace
 {
@@ -233,7 +296,8 @@ VelthaEditor::VelthaEditor (VelthaProcessor& p)
                                                              &favButton, &exportButton, &rootDown, &rootUp, &rootAuto,
                                                              &autoAudition, &oneShot, &reverse, &keyTrack, &tuneGrid,
                                                              &keyboard, &placeButton, &undoPlaceButton,
-                                                             &clearPlaceButton, &gridBox, &placeInfo })
+                                                             &clearPlaceButton, &gridBox, &placeInfo,
+                                                             &spaceToggle, &motionBox, &roomBox })
         addAndMakeVisible (c);
 
     waveform = std::make_unique<Waveform> (proc);
@@ -345,6 +409,36 @@ VelthaEditor::VelthaEditor (VelthaProcessor& p)
     reverseA = std::make_unique<BA> (proc.apvts, "reverse", reverse);
     keyTrackA= std::make_unique<BA> (proc.apvts, "keytrack", keyTrack);
 
+    // Space
+    radar = std::make_unique<Radar> (proc);
+    addAndMakeVisible (*radar);
+    spaceToggle.setTooltip ("Put the sound in 3D around your head with Apple's binaural renderer. Use headphones!");
+    motionBox.addItemList ({ "Fixed", "Orbit", "Scatter", "Rise" }, 1);
+    motionBox.setTooltip ("Fixed: stays put.  Orbit: circles your head in time with the song.  "
+                          "Scatter: every hit lands somewhere new.  Rise: spirals up over your head after each hit.");
+    roomBox.addItemList ({ "Small Room", "Medium Room", "Large Room", "Medium Hall", "Large Hall", "Plate", "Cathedral" }, 1);
+    roomBox.setTooltip ("The space the sound lives in");
+
+    for (auto [s, l, name] : { std::tuple<juce::Slider*, juce::Label*, const char*> { &azS, &azL, "Angle" },
+                               { &elS, &elL, "Height" }, { &distS, &distL, "Distance" },
+                               { &widthS, &widthL, "Width" }, { &speedS, &speedL, "Speed" }, { &ambS, &ambL, "Ambience" } })
+    {
+        styleKnob (*s, *l, name, *this);
+        s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 14);
+    }
+    speedS.setTooltip ("Bars per trip around your head (Orbit / Rise)");
+    ambS.setTooltip ("How much of the room you hear");
+
+    spaceA  = std::make_unique<BA> (proc.apvts, "space", spaceToggle);
+    motionA = std::make_unique<CA> (proc.apvts, "motion", motionBox);
+    roomA   = std::make_unique<CA> (proc.apvts, "room", roomBox);
+    azA     = std::make_unique<SA> (proc.apvts, "azimuth", azS);
+    elA     = std::make_unique<SA> (proc.apvts, "elevation", elS);
+    distA   = std::make_unique<SA> (proc.apvts, "distance", distS);
+    widthA  = std::make_unique<SA> (proc.apvts, "width", widthS);
+    speedA  = std::make_unique<SA> (proc.apvts, "speed", speedS);
+    ambA    = std::make_unique<SA> (proc.apvts, "ambience", ambS);
+
     keyboard.setAvailableRange (24, 108);
     keyboard.setOctaveForMiddleC (host.middleCOctave);
     keyboard.setLowestVisibleKey (24);
@@ -361,9 +455,9 @@ VelthaEditor::VelthaEditor (VelthaProcessor& p)
 
     setWantsKeyboardFocus (true);
     setResizable (true, true);
-    setResizeLimits (800, 660, 1800, 1400);
-    setSize (1000, 700);
-    startTimerHz (4);
+    setResizeLimits (860, 820, 1800, 1400);
+    setSize (1000, 830);
+    startTimerHz (30);
 }
 
 VelthaEditor::~VelthaEditor()
@@ -452,7 +546,25 @@ void VelthaEditor::resized()
     undoPlaceButton.setBounds (placeRow.removeFromRight (52).reduced (2));
     gridBox.setBounds (placeRow.removeFromRight (72).reduced (2));
     placeButton.setBounds (placeRow.reduced (2));
-    placeInfo.setBounds (right.removeFromTop (34));
+    placeInfo.setBounds (right.removeFromTop (30));
+
+    right.removeFromTop (4);
+    auto spaceHead = right.removeFromTop (26);
+    spaceToggle.setBounds (spaceHead.removeFromLeft (90));
+    motionBox.setBounds (spaceHead.removeFromLeft (90).reduced (2, 1));
+    roomBox.setBounds (spaceHead.reduced (2, 1));
+    auto spaceBody = right.removeFromTop (150);
+    radar->setBounds (spaceBody.removeFromLeft (112).reduced (4));
+    const int cw = spaceBody.getWidth() / 3, chh = spaceBody.getHeight() / 2;
+    int idx = 0;
+    for (auto [s, l] : { std::pair<juce::Slider*, juce::Label*> { &azS, &azL }, { &elS, &elL }, { &distS, &distL },
+                         { &widthS, &widthL }, { &speedS, &speedL }, { &ambS, &ambL } })
+    {
+        juce::Rectangle<int> k (spaceBody.getX() + (idx % 3) * cw, spaceBody.getY() + (idx / 3) * chh, cw, chh);
+        l->setBounds (k.removeFromTop (12));
+        s->setBounds (k);
+        ++idx;
+    }
 
     // left: categories
     categoryList.setBounds (r.removeFromLeft (190));
@@ -482,6 +594,10 @@ void VelthaEditor::changeListenerCallback (juce::ChangeBroadcaster* source)
 
 void VelthaEditor::timerCallback()
 {
+    radar->repaint();
+    if (++statusTick % 8 != 0)
+        return;
+
     auto s = library.getStatus();
     if (proc.getHostBpm() > 0.0)
         s << "  ·  " << juce::String (proc.getHostBpm(), 1) << " BPM";

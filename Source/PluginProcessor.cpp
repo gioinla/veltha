@@ -172,6 +172,32 @@ juce::AudioProcessorValueTreeState::ParameterLayout VelthaProcessor::createLayou
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "oneshot", 1 }, "One-shot", true));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "reverse", 1 }, "Reverse", false));
     l.add (std::make_unique<AudioParameterBool> (ParameterID { "keytrack", 1 }, "Key-track", true));
+
+    // Space: immersive / binaural placement
+    l.add (std::make_unique<AudioParameterBool> (ParameterID { "space", 1 }, "Space", false));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "motion", 1 }, "Motion",
+                                                   StringArray { "Fixed", "Orbit", "Scatter", "Rise" }, 1));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "azimuth", 1 }, "Angle",
+                                                  NormalisableRange<float> (-180.0f, 180.0f, 1.0f), 0.0f,
+                                                  AudioParameterFloatAttributes().withLabel (juce::String::fromUTF8 ("\xc2\xb0"))));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "elevation", 1 }, "Height",
+                                                  NormalisableRange<float> (-45.0f, 90.0f, 1.0f), 10.0f,
+                                                  AudioParameterFloatAttributes().withLabel (juce::String::fromUTF8 ("\xc2\xb0"))));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "distance", 1 }, "Distance",
+                                                  NormalisableRange<float> (0.5f, 15.0f, 0.1f, 0.5f), 2.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("m")));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "width", 1 }, "Width",
+                                                  NormalisableRange<float> (0.0f, 180.0f, 1.0f), 50.0f,
+                                                  AudioParameterFloatAttributes().withLabel (juce::String::fromUTF8 ("\xc2\xb0"))));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "speed", 1 }, "Speed",
+                                                  NormalisableRange<float> (0.25f, 16.0f, 0.25f, 0.4f), 2.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("bars")));
+    l.add (std::make_unique<AudioParameterFloat> (ParameterID { "ambience", 1 }, "Ambience",
+                                                  NormalisableRange<float> (0.0f, 100.0f, 1.0f), 35.0f,
+                                                  AudioParameterFloatAttributes().withLabel ("%")));
+    l.add (std::make_unique<AudioParameterChoice> (ParameterID { "room", 1 }, "Room",
+                                                   StringArray { "Small Room", "Medium Room", "Large Room", "Medium Hall",
+                                                                 "Large Hall", "Plate", "Cathedral" }, 4));
     return l;
 }
 
@@ -182,10 +208,16 @@ const HostProfile& VelthaProcessor::getHostProfile()
     return *hostProfile;
 }
 
-void VelthaProcessor::prepareToPlay (double sampleRate, int)
+void VelthaProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     synth.setCurrentPlaybackSampleRate (sampleRate);
     keyboardState.reset();
+
+    const int block = juce::jmax (512, samplesPerBlock);
+    wet.setSize (2, block);
+    spatialOut.setSize (2, block);
+    spatializer.prepare (sampleRate, block);
+    spaceUsesApple.store (spatializer.isUsingApple());
 }
 
 bool VelthaProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
@@ -229,11 +261,111 @@ void VelthaProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
         midi.addEvent (juce::MidiMessage::noteOn (previewChannel, juce::jlimit (0, 127, juce::roundToInt (rootMidi.load())), 1.0f), 0);
     }
 
-    synth.renderNextBlock (buffer, midi, 0, buffer.getNumSamples());
-    renderPlacements (buffer, position ? &*position : nullptr);
+    const int n = buffer.getNumSamples();
+    bool hit = false;
+    for (const auto m : midi)
+        if (m.getMessage().isNoteOn()) { hit = true; break; }
+
+    // Veltha's own sound is rendered on the side, so the FX version's track audio stays dry
+    wet.setSize (2, n, false, false, true);
+    wet.clear();
+    synth.renderNextBlock (wet, midi, 0, n);
+    hit = renderPlacements (wet, position ? &*position : nullptr) || hit;
+
+    const juce::AudioBuffer<float>* result = &wet;
+
+    if (apvts.getRawParameterValue ("space")->load() > 0.5f)
+    {
+        updateSpace (hit, position ? &*position : nullptr, n);
+        const auto s = readSpaceSettings();
+        spatialOut.setSize (2, n, false, false, true);
+        spatializer.process (wet.getReadPointer (0), wet.getReadPointer (1),
+                             spatialOut.getWritePointer (0), spatialOut.getWritePointer (1), n,
+                             getSpacePosition(), s.width, s.ambience, s.room);
+        result = &spatialOut;
+    }
+
+    if (buffer.getNumChannels() >= 2)
+    {
+        buffer.addFrom (0, 0, *result, 0, 0, n);
+        buffer.addFrom (1, 0, *result, 1, 0, n);
+    }
+    else
+    {
+        buffer.addFrom (0, 0, *result, 0, 0, n, 0.5f);
+        buffer.addFrom (0, 0, *result, 1, 0, n, 0.5f);
+    }
 }
 
-void VelthaProcessor::renderPlacements (juce::AudioBuffer<float>& buffer, const juce::AudioPlayHead::PositionInfo* pos)
+//==============================================================================
+VelthaProcessor::SpaceSettings VelthaProcessor::readSpaceSettings() const
+{
+    auto get = [this] (const char* id) { return apvts.getRawParameterValue (id)->load(); };
+    return { juce::roundToInt (get ("motion")), get ("azimuth"), get ("elevation"), get ("distance"),
+             get ("width"), get ("speed"), get ("ambience"), juce::roundToInt (get ("room")) };
+}
+
+Spatializer::Position VelthaProcessor::randomScatter (float maxDistance)
+{
+    return { rng.nextFloat() * 360.0f - 180.0f, rng.nextFloat() * 75.0f - 15.0f,
+             0.7f + rng.nextFloat() * juce::jmax (1.0f, maxDistance * 2.0f) };
+}
+
+Spatializer::Position VelthaProcessor::motionPosition (const SpaceSettings& s, double phase, double sinceHit,
+                                                       Spatializer::Position scatter)
+{
+    switch (s.motion)
+    {
+        case orbitMotion:
+            return { s.az + 360.0f * (float) (phase - std::floor (phase)), s.el, s.dist };
+
+        case scatterMotion:
+            return scatter;
+
+        case riseMotion:
+        {
+            // spiral up and over your head after every hit
+            const float t = (float) juce::jmin (sinceHit, 4.0);
+            return { s.az + 360.0f * t, juce::jlimit (-40.0f, 88.0f, -40.0f + 128.0f * t), s.dist };
+        }
+
+        default:
+            return { s.az, s.el, s.dist };
+    }
+}
+
+void VelthaProcessor::updateSpace (bool hit, const juce::AudioPlayHead::PositionInfo* pos, int n)
+{
+    const auto s = readSpaceSettings();
+    const double sr = getSampleRate() > 0.0 ? getSampleRate() : 48000.0;
+    const double bpm = hostBpm.load() > 0.0 ? hostBpm.load() : 120.0;
+    const double cycleQuarters = juce::jmax (0.25, (double) s.speedBars) * getBarLengthQuarters();
+    const double cycleSamples = cycleQuarters * 60.0 / bpm * sr;
+
+    if (hit)
+    {
+        lastHitSample = motionSamples;
+        if (s.motion == scatterMotion)
+            scatterPos = randomScatter (s.dist);
+    }
+
+    // lock the orbit to the song when the DAW is playing, otherwise free-run
+    double phase = motionSamples / cycleSamples;
+    if (pos != nullptr && pos->getIsPlaying())
+        if (auto ppq = pos->getPpqPosition())
+            phase = *ppq / cycleQuarters;
+
+    auto p = motionPosition (s, phase, (motionSamples - lastHitSample) / cycleSamples, scatterPos);
+    p.azimuth = std::fmod (p.azimuth + 540.0f, 360.0f) - 180.0f;
+    curAz.store (p.azimuth);
+    curEl.store (p.elevation);
+    curDist.store (p.distance);
+
+    motionSamples += n;
+}
+
+
+bool VelthaProcessor::renderPlacements (juce::AudioBuffer<float>& buffer, const juce::AudioPlayHead::PositionInfo* pos)
 {
     const int n = buffer.getNumSamples();
     const double sr = getSampleRate();
@@ -244,8 +376,9 @@ void VelthaProcessor::renderPlacements (juce::AudioBuffer<float>& buffer, const 
         if (wasPlaying)
             for (auto& v : placementVoices) { v.active = false; v.data.reset(); }
         wasPlaying = false;
-        return;
+        return false;
     }
+    bool triggered = false;
     wasPlaying = true;
 
     // trigger every placement whose position falls inside this block
@@ -275,6 +408,7 @@ void VelthaProcessor::renderPlacements (juce::AudioBuffer<float>& buffer, const 
                 v->gain = p.gain;
                 v->delay = juce::jlimit (0, n - 1, juce::roundToInt ((p.ppq - ppqStart) / ppqPerSample));
                 v->active = true;
+                triggered = true;
             }
         }
     }
@@ -309,6 +443,7 @@ void VelthaProcessor::renderPlacements (juce::AudioBuffer<float>& buffer, const 
         }
         v.delay = 0;
     }
+    return triggered;
 }
 
 //==============================================================================
@@ -538,11 +673,48 @@ juce::File VelthaProcessor::exportCurrent (bool tuneToGrid)
     if (rev)
         out.reverse (0, outLen);
 
+    // Space on: export the binaural version, with room for the reverb tail
+    const bool space = isSpaceOn();
+    if (space)
+    {
+        const auto ss = readSpaceSettings();
+        const int tail = (int) (outRate * (1.0 + 4.0 * ss.ambience / 100.0));
+        const int total = outLen + tail;
+        juce::AudioBuffer<float> dry (2, total), bin (2, total);
+        dry.clear();
+        dry.copyFrom (0, 0, out, 0, 0, outLen);
+        dry.copyFrom (1, 0, out, ch > 1 ? 1 : 0, 0, outLen);
+
+        Spatializer offline;
+        const int block = 512;
+        offline.prepare (outRate, block);
+
+        const double bpm = getHostBpm() > 0.0 ? getHostBpm() : 120.0;
+        const double cycleSamples = juce::jmax (0.25, (double) ss.speedBars) * getBarLengthQuarters() * 60.0 / bpm * outRate;
+        juce::Random r;
+        const Spatializer::Position scatter { r.nextFloat() * 360.0f - 180.0f, r.nextFloat() * 75.0f - 15.0f,
+                                              0.7f + r.nextFloat() * juce::jmax (1.0f, ss.dist * 2.0f) };
+
+        for (int i = 0; i < total; i += block)
+        {
+            const int n = juce::jmin (block, total - i);
+            const double t = i / cycleSamples;
+            offline.process (dry.getReadPointer (0, i), dry.getReadPointer (1, i),
+                             bin.getWritePointer (0, i), bin.getWritePointer (1, i), n,
+                             motionPosition (ss, t, t, scatter), ss.width, ss.ambience, ss.room);
+        }
+        out = std::move (bin);
+    }
+    const int writeChannels = out.getNumChannels();
+    const int writeLen = out.getNumSamples();
+
     auto name = s->name;
     if (pitchAfter >= 0.0f)
         name << " (" << (tuneToGrid ? host.noteName (pitchAfter) : host.noteNameWithCents (pitchAfter)) << ")";
     if (rev)
         name << " rev";
+    if (space)
+        name << " 3D";
 
     auto folder = host.exportFolder;
     folder.createDirectory();
@@ -557,13 +729,13 @@ juce::File VelthaProcessor::exportCurrent (bool tuneToGrid)
     if (! stream->openedOk())
         return {};
 
-    std::unique_ptr<juce::AudioFormatWriter> writer (fmt->createWriterFor (stream.get(), outRate, (unsigned int) ch,
+    std::unique_ptr<juce::AudioFormatWriter> writer (fmt->createWriterFor (stream.get(), outRate, (unsigned int) writeChannels,
                                                                            host.exportBitDepth, {}, 0));
     if (writer == nullptr)
         return {};
     stream.release(); // writer owns it now
 
-    writer->writeFromAudioSampleBuffer (out, 0, outLen);
+    writer->writeFromAudioSampleBuffer (out, 0, writeLen);
     return file;
 }
 

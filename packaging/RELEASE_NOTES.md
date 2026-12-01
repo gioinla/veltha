@@ -1,5 +1,7 @@
 Every sound on your Mac, as an instrument. Free and open source.
 
+**New in 0.2: Space 3D.** Put on headphones, flip on Space 3D, and the sounds fly around your head using Apple's own spatial audio renderer: Orbit, Scatter, Rise, with rooms up to a cathedral.
+
 **Install (Mac only)**
 1. Download **Veltha-…-mac.pkg** below and double-click it.
 2. If your Mac says it "can't be opened" or comes from an "unidentified developer": open **System Settings → Privacy & Security**, scroll down, click **Open Anyway**, then run the installer again.

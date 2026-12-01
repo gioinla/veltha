@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "HostProfile.h"
 #include "SoundLibrary.h"
+#include "Spatializer.h"
 #include <array>
 #include <map>
 
@@ -92,6 +93,12 @@ public:
     juce::String describePosition (double ppq) const;
     double getBarLengthQuarters() const { return timeSigNum.load() * 4.0 / juce::jmax (1, timeSigDen.load()); }
 
+    // Immersive / binaural "Space": where the sound currently is (for the radar display)
+    enum Motion { fixedMotion, orbitMotion, scatterMotion, riseMotion };
+    Spatializer::Position getSpacePosition() const { return { curAz.load(), curEl.load(), curDist.load() }; }
+    bool isSpaceOn() const { return apvts.getRawParameterValue ("space")->load() > 0.5f; }
+    bool isSpaceApple() const { return spaceUsesApple.load(); }
+
     static constexpr bool isFxVariant()
     {
        #if VELTHA_FX
@@ -124,7 +131,25 @@ private:
     std::atomic<int> timeSigNum { 4 }, timeSigDen { 4 };
 
     std::shared_ptr<SampleData> readSample (const juce::File&);
-    void renderPlacements (juce::AudioBuffer<float>&, const juce::AudioPlayHead::PositionInfo*);
+    bool renderPlacements (juce::AudioBuffer<float>&, const juce::AudioPlayHead::PositionInfo*);
+
+    struct SpaceSettings
+    {
+        int motion; float az, el, dist, width, speedBars, ambience; int room;
+    };
+    SpaceSettings readSpaceSettings() const;
+    static Spatializer::Position motionPosition (const SpaceSettings&, double cyclePhase, double cyclesSinceHit,
+                                                 Spatializer::Position scatter);
+    Spatializer::Position randomScatter (float maxDistance);
+    void updateSpace (bool hit, const juce::AudioPlayHead::PositionInfo*, int numSamples);
+
+    Spatializer spatializer;
+    juce::AudioBuffer<float> wet, spatialOut;
+    double motionSamples = 0.0, lastHitSample = 0.0;
+    Spatializer::Position scatterPos;
+    juce::Random rng;
+    std::atomic<float> curAz { 0.0f }, curEl { 0.0f }, curDist { 2.0f };
+    std::atomic<bool> spaceUsesApple { false };
 
     juce::SpinLock placementLock;
     std::vector<Placement> placements;      // sorted by ppq

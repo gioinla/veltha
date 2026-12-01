@@ -23,6 +23,7 @@ private:
     struct CategoryModel;
     struct SoundModel;
     class Waveform;
+    class Radar;
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
@@ -49,6 +50,7 @@ private:
     juce::String category = "All";
     juce::String selectedPath;
     bool suppressSelection = false;
+    int statusTick = 0;
 
     juce::LookAndFeel_V4 laf;
 
@@ -81,6 +83,17 @@ private:
     using BA = juce::AudioProcessorValueTreeState::ButtonAttachment;
     std::unique_ptr<SA> gainA, attackA, releaseA, tuneA, fineA;
     std::unique_ptr<BA> oneShotA, reverseA, keyTrackA;
+
+    // Space (immersive / binaural)
+    juce::ToggleButton spaceToggle { "Space 3D" };
+    juce::ComboBox motionBox, roomBox;
+    juce::Slider azS, elS, distS, widthS, speedS, ambS;
+    juce::Label azL, elL, distL, widthL, speedL, ambL;
+    std::unique_ptr<Radar> radar;
+    using CA = juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    std::unique_ptr<BA> spaceA;
+    std::unique_ptr<CA> motionA, roomA;
+    std::unique_ptr<SA> azA, elA, distA, widthA, speedA, ambA;
 
     juce::MidiKeyboardComponent keyboard;
     std::unique_ptr<juce::FileChooser> chooser;
