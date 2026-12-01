@@ -1,2 +1,119 @@
-# veltha
+# Veltha — every sound on your Mac, as an instrument
+
 The earth remembers what the empire edits.
+
+Veltha finds every sound built into macOS: the alert "bloops", the UI clicks, the
+iPhone-style alert tones and ringtones, the VoiceOver blips, and (with Deep scan on)
+everything tucked inside apps and frameworks. It works out the pitch of each one,
+and lets you browse, play, and drop them into any DAW.
+
+---
+
+## 1. Where the Mac sounds live
+
+| What | Folder |
+|---|---|
+| Classic alerts (Basso, Blow, Bottle, Frog, Funk, Glass, Hero, Morse, Ping, Pop, Purr, Sosumi, Submarine, Tink) | `/System/Library/Sounds` |
+| System UI sounds (empty trash, screenshot, dock, volume…) | `/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds` |
+| Newer alert tones | `/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/AlertTones` |
+| Ringtones | `/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones` |
+| VoiceOver sounds | `/System/Library/PrivateFrameworks/ScreenReader.framework/Versions/A/Resources/Sounds` |
+| Sounds you or your apps installed | `/Library/Sounds`, `~/Library/Sounds` |
+
+To open one in Finder, choose **Go > Go to Folder…** (⇧⌘G) and paste the path.
+
+## 2. Use them right now (no build needed)
+
+This copies all of them into `~/Music/Mac System Sounds` as 24-bit WAVs, sorted into
+folders, ready to drag into Ableton, Logic or anything else:
+
+```bash
+bash scripts/harvest-mac-sounds.sh
+```
+
+Options: `FORMAT=aif` for AIFF, `DEEP=1` to also dig through every app, `--list` to
+just show what's where.
+
+## 3. The plugin
+
+One build makes two plugins (AU, VST3 and a standalone app):
+
+| | Goes on | Use |
+|---|---|---|
+| **Veltha** | an instrument / MIDI track | browse, then play any sound from your keyboard, in tune |
+| **Veltha FX** | an **audio** track | same browser; the track's own audio passes through and placed sounds play on top |
+
+### What it does
+
+- **Browser**: categories, search, favourites (★), sort by name, pitch or length.
+  ↑/↓ scrolls with auto-play, **R** picks a random sound.
+- **Knows each sound's pitch**: every sound is analysed, so the list shows e.g.
+  `Glass  C5 +12c`. The sampler sets its root note from that, so pressing C plays a
+  real C. The **key filter** (e.g. "A minor") shows only sounds that fit your song.
+- **Sampler**: gain, attack, release, transpose, fine tune, one-shot/gate, reverse,
+  key-track (turn it off for drum-pad style: every key plays the original pitch).
+- **Drag out**: drag a sound from the list or the waveform onto any track. Veltha
+  writes it out as you hear it (transposed, reversed, optionally snapped exactly onto
+  the note) in the format your DAW prefers.
+- **Put the audio on this track**: move the DAW playhead, press **Place at playhead**
+  (or **P**), and the sound is pinned there, snapped to bar, 1/4, 1/8, 1/16 or free.
+  Veltha plays every placed sound in time with the song from the track it's on, and
+  saves them with your project. Freeze or bounce the track and they become a real
+  audio region on that track. Veltha shows the steps for your DAW.
+
+### It adapts to the host
+
+| Host | Exports | Saved to | Middle C | Turn placed sounds into audio |
+|---|---|---|---|---|
+| Ableton Live | WAV 24-bit | `User Library/Samples/Veltha` (shows in Live's browser) | C3 | Freeze Track → Flatten |
+| Logic Pro | AIFF 24-bit | `~/Music/Veltha Sounds` | C3 | Bounce in Place (⌃B) → Replace |
+| GarageBand | AIFF | `~/Music/Veltha Sounds` | C3 | Export / record to an audio track |
+| FL Studio | WAV | `~/Music/Veltha Sounds` | C5 | Render / Consolidate |
+| REAPER | WAV | `~/Music/Veltha Sounds` | C4 | Freeze to stereo |
+| Bitwig | WAV | `~/Music/Veltha Sounds` | C3 | Bounce in Place / Freeze |
+| Cubase / Nuendo | WAV | `~/Music/Veltha Sounds` | C3 | Render in Place |
+| Studio One | WAV | `~/Music/Veltha Sounds` | C3 | Transform to Audio Track |
+| Pro Tools | WAV | `~/Music/Veltha Sounds` | C3 | Commit |
+| Standalone | WAV | `~/Music/Veltha Sounds` | C4 | n/a (drag out instead) |
+
+Note names, the on-screen keyboard and the tips at the bottom follow the host too.
+
+> **Why freeze/bounce instead of writing straight into the track?** AU and VST3
+> plugins have no way to create audio regions in the host's timeline; only the DAW
+> can. Veltha gets as close as a plugin can: drag-and-drop puts a file on any track,
+> and Place at playhead makes the sound play on *this* track, so one freeze or bounce
+> turns it into audio.
+
+### Build it (on your Mac)
+
+You need Xcode (or its Command Line Tools) and CMake (`brew install cmake`).
+
+```bash
+cmake -B build -G Xcode
+```
+
+```bash
+cmake --build build --config Release
+```
+
+JUCE 8 is downloaded automatically. The plugins are installed into
+`~/Library/Audio/Plug-Ins/Components` (AU) and `~/Library/Audio/Plug-Ins/VST3`;
+the standalone app is in `build/Veltha_artefacts/Release/Standalone/`. Rescan
+plugins in your DAW (Logic does it on launch) and look under **Veltha**.
+
+Already have JUCE? Add `-DJUCE_PATH=/path/to/JUCE` to the first command.
+
+### Keys
+
+| Key | Does |
+|---|---|
+| ↑ / ↓ | previous / next sound (auto-plays) |
+| ← / → | step through sounds |
+| Space / Return | play |
+| R | random sound |
+| F | favourite |
+| P | place at playhead |
+| / | search |
+
+Favourites, extra folders and the pitch cache live in
+`~/Library/Application Support/Veltha/Veltha.settings`.
